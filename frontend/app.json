@@ -8,7 +8,7 @@
     "icon": "./assets/smartdocs-logo.png",
     "web": {
       "bundler": "metro",
-      "favicon": "./assets/favicon.svg"
+      "favicon": "./assets/smartdocs-logo.png"
     },
     "plugins": [
       "expo-asset"
