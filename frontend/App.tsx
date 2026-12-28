@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -60,6 +60,18 @@ function formatCurrency(val?: number | null): string {
   })}`;
 }
 
+function parseAmount(raw: string): number | null {
+  const cleaned = raw.replace(/[₹,\s]/g, '');
+  if (!cleaned) return null;
+  return /^-?\d+(\.\d+)?$/.test(cleaned) ? Number(cleaned) : NaN;
+}
+
+function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(value);
+}
+
 export default function App(): React.ReactElement {
   const { width } = useWindowDimensions();
   const bp = getBreakpoint(width);
@@ -119,9 +131,24 @@ export default function App(): React.ReactElement {
     selectedInvoice?.invoiceNumber,
   ]);
 
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+  }, []);
+
   const showNotice = (msg: string): void => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(msg);
-    setTimeout(() => setToast(''), 3200);
+    toastTimer.current = setTimeout(() => setToast(''), 3200);
+  };
+
+  const showError = (title: string, e: unknown, fallback: string): void => {
+    const msg = e instanceof Error ? e.message : fallback;
+    if (Platform.OS === 'web') {
+      showNotice(`${title}: ${msg}`);
+    } else {
+      Alert.alert(title, msg);
+    }
   };
 
   async function refresh(): Promise<void> {
@@ -150,8 +177,7 @@ export default function App(): React.ReactElement {
       setSelectedId(res.invoice.id);
       showNotice(`Processed ${asset.name}`);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Unable to process file.';
-      Alert.alert('Upload Failed', msg);
+      showError('Upload failed', e, 'Unable to process file.');
     } finally {
       setLoading(false);
     }
@@ -170,6 +196,8 @@ export default function App(): React.ReactElement {
       showNotice(
         `Loaded Test Case ${caseId}: ${res.invoice.status.replace(/_/g, ' ')}`
       );
+    } catch (e) {
+      showError('Could not load sample', e, 'Unknown error.');
     } finally {
       setLoading(false);
     }
@@ -177,15 +205,31 @@ export default function App(): React.ReactElement {
 
   async function handleSaveAndReverify(): Promise<void> {
     if (!selectedInvoice) return;
+    const subtotal = parseAmount(form.subtotal);
+    const taxAmount = parseAmount(form.taxAmount);
+    const grandTotal = parseAmount(form.grandTotal);
+    if (
+      Number.isNaN(subtotal) ||
+      Number.isNaN(taxAmount) ||
+      Number.isNaN(grandTotal)
+    ) {
+      showNotice('Amounts must be numbers, e.g. 9440 or 9,440.50');
+      return;
+    }
+    const invoiceDate = form.invoiceDate.trim();
+    if (invoiceDate && !isValidIsoDate(invoiceDate)) {
+      showNotice('Invoice date must be a real date in YYYY-MM-DD format');
+      return;
+    }
     setLoading(true);
     try {
       const payload: InvoiceUpdatePayload = {
         vendorName: form.vendorName.trim(),
         invoiceNumber: form.invoiceNumber.trim(),
-        invoiceDate: form.invoiceDate.trim() || null,
-        subtotal: form.subtotal ? Number(form.subtotal) : null,
-        taxAmount: form.taxAmount ? Number(form.taxAmount) : null,
-        grandTotal: form.grandTotal ? Number(form.grandTotal) : null,
+        invoiceDate: invoiceDate || null,
+        subtotal,
+        taxAmount,
+        grandTotal,
         clerkNotes: form.clerkNotes,
         lineItems: selectedInvoice.lineItems || [],
       };
@@ -194,6 +238,8 @@ export default function App(): React.ReactElement {
       await refresh();
       setSelectedId(res.invoice.id);
       showNotice('Fields saved and re-verified');
+    } catch (e) {
+      showError('Save failed', e, 'Unable to save invoice.');
     } finally {
       setLoading(false);
     }
@@ -201,6 +247,15 @@ export default function App(): React.ReactElement {
 
   async function handleDecision(action: ReviewAction): Promise<void> {
     if (!selectedInvoice) return;
+    const hasCritical = (selectedInvoice.flags || []).some(
+      (f) => f.severity === 'CRITICAL'
+    );
+    if (action === 'APPROVE' && hasCritical && !form.clerkNotes.trim()) {
+      showNotice(
+        'This invoice has critical flags. Add a clerk note explaining the approval first.'
+      );
+      return;
+    }
     setLoading(true);
     try {
       const res = await submitReviewDecision(
@@ -219,6 +274,8 @@ export default function App(): React.ReactElement {
           ? 'Rejected'
           : 'Flagged for review';
       showNotice(label);
+    } catch (e) {
+      showError('Review failed', e, 'Unable to submit decision.');
     } finally {
       setLoading(false);
     }
@@ -231,6 +288,8 @@ export default function App(): React.ReactElement {
       if (selectedId === id) setSelectedId(null);
       await refresh();
       showNotice('Invoice removed');
+    } catch (e) {
+      showError('Delete failed', e, 'Unable to remove invoice.');
     } finally {
       setLoading(false);
     }
