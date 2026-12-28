@@ -11,9 +11,10 @@ import type {
 } from '../types';
 
 const API_BASE =
-  Platform.OS === 'android'
+  process.env.EXPO_PUBLIC_API_URL ||
+  (Platform.OS === 'android'
     ? 'http://10.0.2.2:8080/api'
-    : 'http://localhost:8080/api';
+    : 'http://localhost:8080/api');
 
 let nextLocalId = 100;
 let localInvoices: Invoice[] = [];
